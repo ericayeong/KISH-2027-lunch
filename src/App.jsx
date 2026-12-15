@@ -3,7 +3,7 @@ import { ref, onValue, set } from 'firebase/database';
 import { db } from './firebase';
 import {
   Trophy, Users, Play, CheckCircle2, RotateCcw, Plus, Minus,
-  Monitor, Smartphone, Settings, Award, Wifi, Shuffle, ShieldAlert
+  Monitor, Smartphone, Settings, Award, Wifi, Shuffle, ShieldAlert, Download
 } from 'lucide-react';
 
 const SPORTS = [
@@ -61,6 +61,78 @@ export default function App() {
     set(dataRef, newData);
   };
 
+  // CSV(엑셀) 파일 내보내기
+  const handleExportCSV = () => {
+    if (!data || !data.matches) {
+      alert('내보낼 경기 데이터가 없습니다.');
+      return;
+    }
+
+    const sortedMatches = Object.values(data.matches).sort(
+      (a, b) => a.matchNumber - b.matchNumber
+    );
+
+    const statusLabel = {
+      pending: '대기',
+      playing: '진행중',
+      finished: '종료',
+    };
+
+    const headers = [
+      '대회코드',
+      '종목',
+      '경기번호',
+      '라운드',
+      '배정코트',
+      '팀A',
+      '팀A점수',
+      '팀B',
+      '팀B점수',
+      '승자',
+      '상태',
+    ];
+
+    const escapeCSV = (val) => {
+      const str = val === null || val === undefined ? '' : String(val);
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+
+    const rows = sortedMatches.map((m) => [
+      tournamentCode.trim() || 'PE2026',
+      currentSportObj.name,
+      m.matchNumber,
+      `${m.round}라운드`,
+      m.court ? `${m.court}코트` : '-',
+      m.teamA,
+      m.teamB === 'BYE' ? '-' : m.scoreA,
+      m.teamB,
+      m.teamB === 'BYE' ? '-' : m.scoreB,
+      m.winner || '-',
+      statusLabel[m.status] || m.status,
+    ]);
+
+    const csvContent =
+      '\uFEFF' +
+      [headers, ...rows]
+        .map((row) => row.map(escapeCSV).join(','))
+        .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
+
+    link.href = url;
+    link.setAttribute(
+      'download',
+      `${tournamentCode.trim() || 'PE2026'}_${currentSportObj.name}_경기결과_${dateStr}.csv`
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   // 토너먼트 브래킷 생성 로직 (최대 32팀, 자동 부전승 처리)
   const handleCreateTournament = () => {
     const lines = teamInput
@@ -74,7 +146,6 @@ export default function App() {
       return;
     }
 
-    // 2의 거듭제곱 크기 계산 (2, 4, 8, 16, 32)
     let bracketSize = 2;
     while (bracketSize < lines.length) {
       bracketSize *= 2;
@@ -107,7 +178,7 @@ export default function App() {
         teamB,
         scoreA: 0,
         scoreB: 0,
-        status: isBye ? 'finished' : 'pending', // pending | playing | finished
+        status: isBye ? 'finished' : 'pending',
         winner: autoWinner,
         court: null,
         nextMatchId: totalRounds > 1 ? `R2_M${Math.floor(i / 2) + 1}` : null,
@@ -225,15 +296,12 @@ export default function App() {
     targetMatch.winner = winnerName;
     targetMatch.court = null;
 
-    // 다음 라운드 대진표에 승자 자동 입력
     if (targetMatch.nextMatchId && updated.matches[targetMatch.nextMatchId]) {
       updated.matches[targetMatch.nextMatchId][targetMatch.nextSlot] = winnerName;
     }
 
-    // 현재 코트 비우기
     updated.courts[courtNum] = null;
 
-    // 대기 중인 다음 경기를 방금 빈 코트에 자동 배정
     const nextReady = Object.values(updated.matches)
       .filter((item) => item.status === 'pending' && item.teamA !== 'TBD' && item.teamB !== 'TBD')
       .sort((a, b) => a.matchNumber - b.matchNumber)[0];
@@ -252,7 +320,6 @@ export default function App() {
   const assignMatchToCourt = (courtNum, matchId) => {
     if (!data) return;
     const updated = JSON.parse(JSON.stringify(data));
-    // 기존 코트에 경기가 있었다면 pending으로 복귀
     const prevMatchId = updated.courts[courtNum];
     if (prevMatchId && updated.matches[prevMatchId]) {
       updated.matches[prevMatchId].status = 'pending';
@@ -350,7 +417,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* 모드 전환 내비게이션 (종합 상황판 / 1~4코트 심판 / 대회 설정) */}
+      {/* 모드 전환 내비게이션 */}
       <nav className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-sm">
         <div className="max-w-7xl mx-auto px-4 flex gap-1.5 overflow-x-auto py-2">
           <button
@@ -380,17 +447,30 @@ export default function App() {
             </button>
           ))}
 
-          <button
-            onClick={() => setActiveTab('setup')}
-            className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap ml-auto transition ${
-              activeTab === 'setup'
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-            대회 설정 / 새 대진 생성
-          </button>
+          <div className="flex items-center gap-1.5 ml-auto">
+            {data && (
+              <button
+                onClick={handleExportCSV}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition"
+                title="현재 대회 경기 결과를 엑셀(CSV) 파일로 저장합니다"
+              >
+                <Download className="w-4 h-4" />
+                결과 CSV 저장
+              </button>
+            )}
+
+            <button
+              onClick={() => setActiveTab('setup')}
+              className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap transition ${
+                activeTab === 'setup'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              대회 설정 / 새 대진 생성
+            </button>
+          </div>
         </div>
       </nav>
 
@@ -420,12 +500,21 @@ export default function App() {
               <>
                 {/* 우승 배너 */}
                 {champion && (
-                  <div className="bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 text-slate-950 rounded-2xl p-5 shadow-md flex items-center justify-center gap-3">
-                    <Award className="w-8 h-8 text-slate-900" />
-                    <div className="text-center">
-                      <div className="text-xs font-extrabold uppercase tracking-wider">CHAMPION</div>
-                      <div className="text-2xl font-black">{champion} 최종 우승!</div>
+                  <div className="bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 text-slate-950 rounded-2xl p-5 shadow-md flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <Award className="w-8 h-8 text-slate-900" />
+                      <div>
+                        <div className="text-xs font-extrabold uppercase tracking-wider">CHAMPION</div>
+                        <div className="text-2xl font-black">{champion} 최종 우승!</div>
+                      </div>
                     </div>
+                    <button
+                      onClick={handleExportCSV}
+                      className="flex items-center gap-2 bg-slate-950 text-white px-4 py-2.5 rounded-xl text-sm font-bold hover:bg-slate-800 shadow"
+                    >
+                      <Download className="w-4 h-4" />
+                      최종 결과 CSV(엑셀) 다운로드
+                    </button>
                   </div>
                 )}
 
@@ -562,7 +651,6 @@ export default function App() {
                                   )}
                                 </div>
 
-                                {/* Team A */}
                                 <div
                                   className={`flex justify-between items-center py-1 px-2 rounded ${
                                     m.winner === m.teamA ? 'bg-amber-100 font-black text-slate-900' : 'text-slate-700'
@@ -576,7 +664,6 @@ export default function App() {
 
                                 <div className="border-t border-slate-100 my-1" />
 
-                                {/* Team B */}
                                 <div
                                   className={`flex justify-between items-center py-1 px-2 rounded ${
                                     m.winner === m.teamB ? 'bg-amber-100 font-black text-slate-900' : 'text-slate-700'
@@ -635,9 +722,7 @@ export default function App() {
                     </span>
                   </div>
 
-                  {/* 점수판 조작 영역 */}
                   <div className="grid grid-cols-2 gap-4">
-                    {/* Team A */}
                     <div className="bg-blue-50/70 border-2 border-blue-200 rounded-2xl p-4 text-center space-y-4">
                       <div className="font-extrabold text-lg text-slate-900 truncate">{match.teamA}</div>
                       <div className="text-6xl font-black text-blue-600 font-mono py-2">{match.scoreA}</div>
@@ -657,7 +742,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Team B */}
                     <div className="bg-rose-50/70 border-2 border-rose-200 rounded-2xl p-4 text-center space-y-4">
                       <div className="font-extrabold text-lg text-slate-900 truncate">{match.teamB}</div>
                       <div className="text-6xl font-black text-rose-600 font-mono py-2">{match.scoreB}</div>
@@ -678,7 +762,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* 경기 종료 버튼 */}
                   <button
                     onClick={() => finishMatch(courtNum, match.id)}
                     className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-base shadow-md flex items-center justify-center gap-2 transition"
@@ -704,7 +787,6 @@ export default function App() {
               </p>
             </div>
 
-            {/* 개인정보 보호 안내 */}
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 flex gap-2.5 text-xs text-amber-900">
               <ShieldAlert className="w-5 h-5 text-amber-600 flex-shrink-0" />
               <div>
@@ -713,7 +795,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* 경기 방식 선택 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">경기 형태</label>
@@ -772,7 +853,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* 듀스 규칙 */}
             <div className="flex items-center justify-between bg-slate-50 p-3.5 rounded-xl border border-slate-200">
               <div>
                 <div className="text-sm font-bold text-slate-800">듀스(2점 차 승리) 규칙 적용</div>
@@ -786,7 +866,6 @@ export default function App() {
               />
             </div>
 
-            {/* 참가 팀 명단 입력 */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
