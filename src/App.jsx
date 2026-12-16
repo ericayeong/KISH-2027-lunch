@@ -3,7 +3,7 @@ import { ref, onValue, set } from 'firebase/database';
 import { db } from './firebase';
 import {
   Trophy, Users, Play, CheckCircle2, RotateCcw, Plus, Minus,
-  Monitor, Smartphone, Settings, Award, Wifi, Shuffle, ShieldAlert, Download
+  Monitor, Smartphone, Settings, Award, Wifi, Shuffle, ShieldAlert, Download, Undo2
 } from 'lucide-react';
 
 const SPORTS = [
@@ -181,6 +181,8 @@ export default function App() {
         status: isBye ? 'finished' : 'pending',
         winner: autoWinner,
         court: null,
+        lastCourt: null,
+        finishedAt: null,
         nextMatchId: totalRounds > 1 ? `R2_M${Math.floor(i / 2) + 1}` : null,
         nextSlot: i % 2 === 0 ? 'teamA' : 'teamB',
       };
@@ -203,6 +205,8 @@ export default function App() {
           status: 'pending',
           winner: null,
           court: null,
+          lastCourt: null,
+          finishedAt: null,
           nextMatchId: r < totalRounds ? `R${r + 1}_M${Math.floor(i / 2) + 1}` : null,
           nextSlot: i % 2 === 0 ? 'teamA' : 'teamB',
         };
@@ -294,6 +298,8 @@ export default function App() {
     const targetMatch = updated.matches[matchId];
     targetMatch.status = 'finished';
     targetMatch.winner = winnerName;
+    targetMatch.lastCourt = courtNum;
+    targetMatch.finishedAt = Date.now();
     targetMatch.court = null;
 
     if (targetMatch.nextMatchId && updated.matches[targetMatch.nextMatchId]) {
@@ -311,6 +317,69 @@ export default function App() {
       nextReady.court = courtNum;
       updated.courts[courtNum] = nextReady.id;
     }
+
+    updated.updatedAt = Date.now();
+    saveTournamentData(updated);
+  };
+
+  // 종료된 경기를 누적 점수 그대로 다시 진행 중으로 되돌리기
+  const undoFinishMatch = (courtNum, matchId) => {
+    if (!data || !data.matches || !data.matches[matchId]) return;
+    const target = data.matches[matchId];
+
+    if (target.status !== 'finished' || target.teamB === 'BYE') return;
+
+    // 다음 라운드 경기가 이미 시작되었거나 종료되었으면 복구 차단
+    if (target.nextMatchId && data.matches[target.nextMatchId]) {
+      const nextM = data.matches[target.nextMatchId];
+      if (nextM.status !== 'pending' || (nextM.scoreA || 0) > 0 || (nextM.scoreB || 0) > 0) {
+        alert('다음 라운드 경기가 이미 시작되어 이전 경기를 되돌릴 수 없습니다.');
+        return;
+      }
+    }
+
+    const currentCourtMatchId = data.courts?.[courtNum];
+    const currentCourtMatch = currentCourtMatchId ? data.matches[currentCourtMatchId] : null;
+    if (
+      currentCourtMatch &&
+      ((currentCourtMatch.scoreA || 0) > 0 || (currentCourtMatch.scoreB || 0) > 0)
+    ) {
+      if (
+        !window.confirm(
+          `현재 ${courtNum}코트에 새로 배정된 [#${currentCourtMatch.matchNumber} ${currentCourtMatch.teamA} vs ${currentCourtMatch.teamB}] 경기에 점수가 입력되어 있습니다.\n그래도 그 경기를 대기로 돌리고 이전 경기를 복구할까요?`
+        )
+      ) {
+        return;
+      }
+    } else if (
+      !window.confirm(
+        `경기 #${target.matchNumber} (${target.teamA} ${target.scoreA} : ${target.scoreB} ${target.teamB})의 종료를 취소하고 누적 점수를 유지한 채 다시 진행할까요?`
+      )
+    ) {
+      return;
+    }
+
+    const updated = JSON.parse(JSON.stringify(data));
+    const m = updated.matches[matchId];
+
+    // 다음 라운드 대진표에 들어갔던 승자 이름 원상복구
+    if (m.nextMatchId && updated.matches[m.nextMatchId]) {
+      updated.matches[m.nextMatchId][m.nextSlot] = 'TBD';
+    }
+
+    // 현재 코트에 다른 경기가 올라와 있다면 다시 대기 상태로 전환
+    const occupyingId = updated.courts?.[courtNum];
+    if (occupyingId && occupyingId !== matchId && updated.matches[occupyingId]) {
+      updated.matches[occupyingId].status = 'pending';
+      updated.matches[occupyingId].court = null;
+    }
+
+    // 점수는 그대로 두고 상태와 코트 배정만 복구
+    m.status = 'playing';
+    m.winner = null;
+    m.court = courtNum;
+    m.finishedAt = null;
+    updated.courts[courtNum] = matchId;
 
     updated.updatedAt = Date.now();
     saveTournamentData(updated);
@@ -694,6 +763,18 @@ export default function App() {
           const match = matchId ? data?.matches?.[matchId] : null;
           const goal = data?.config?.targetScore || 15;
 
+          // 이 코트에서 가장 최근에 종료된 경기 찾기 (부전승 제외)
+          const lastFinishedOnCourt = data?.matches
+            ? Object.values(data.matches)
+                .filter(
+                  (item) =>
+                    item.status === 'finished' &&
+                    item.teamB !== 'BYE' &&
+                    item.lastCourt === courtNum
+                )
+                .sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0))[0]
+            : null;
+
           return (
             <div className="max-w-xl mx-auto space-y-4">
               <div className="bg-blue-600 text-white rounded-2xl p-4 flex items-center justify-between shadow">
@@ -768,6 +849,29 @@ export default function App() {
                   >
                     <CheckCircle2 className="w-5 h-5" />
                     경기 종료 및 승자 대진표 자동 반영
+                  </button>
+                </div>
+              )}
+
+              {/* 직전 종료 경기 되돌리기 영역 */}
+              {lastFinishedOnCourt && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-amber-900">
+                    <div className="font-bold">
+                      직전 종료: 경기 #{lastFinishedOnCourt.matchNumber} ({lastFinishedOnCourt.teamA}{' '}
+                      <strong>{lastFinishedOnCourt.scoreA}</strong> :{' '}
+                      <strong>{lastFinishedOnCourt.scoreB}</strong> {lastFinishedOnCourt.teamB})
+                    </div>
+                    <div className="text-amber-700 mt-0.5">
+                      실수로 종료했다면 누적 점수를 유지한 채 다시 불러올 수 있습니다.
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => undoFinishMatch(courtNum, lastFinishedOnCourt.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-extrabold hover:bg-amber-100 shadow-sm transition"
+                  >
+                    <Undo2 className="w-4 h-4" />
+                    경기 종료 취소 (점수 유지)
                   </button>
                 </div>
               )}
